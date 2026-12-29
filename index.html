@@ -84,6 +84,7 @@
   .statBox .v { font-size:26px; font-weight:800; color:#ffe9a8; }
   .statBox .k { font-size:10px; letter-spacing:2px; color:#b9ac84; }
   .btnRow { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; }
+  button, .tbtn { touch-action:manipulation; cursor:pointer; }
 </style>
 </head>
 <body>
@@ -183,9 +184,15 @@ const t="160",e={LEFT:0,MIDDLE:1,RIGHT:2,ROTATE:0,DOLLY:1,PAN:2},n={ROTATE:0,PAN
 
 /* ============ helpers ============ */
 const $ = id => document.getElementById(id);
+/* safe storage: sandboxed previews throw on localStorage access */
+const store = {
+  get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
+  set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
+};
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
 const lerp = (a,b,t)=>a+(b-a)*t;
 const sstep = (a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
+const easeOutBack = x=>{ const c1=1.70158, c3=c1+1; return 1 + c3*Math.pow(x-1,3) + c1*Math.pow(x-1,2); };
 const rand = (a,b)=>a+Math.random()*(b-a);
 function hash2(ix,iz){ const s=Math.sin(ix*127.1+iz*311.7)*43758.5453; return s-Math.floor(s); }
 function vnoise(x,z){
@@ -376,12 +383,13 @@ function signTexture(txt){
 }
 
 /* clouds */
+const clouds=[];
 for(let i=0;i<9;i++){
   const m=new THREE.SpriteMaterial({map:softTex,color:0xffffff,transparent:true,opacity:rand(0.25,0.5),depthWrite:false});
   const s=new THREE.Sprite(m);
   s.position.set(rand(-900,900), rand(230,400), rand(-1400,-300));
   s.scale.set(rand(280,560), rand(60,120), 1);
-  scene.add(s);
+  scene.add(s); clouds.push(s);
 }
 
 /* ============ terrain ============ */
@@ -717,6 +725,7 @@ makeBarrel(3,-520); makeBarrel(3.85,-518.4);
 /* moving truck */
 const truck={ group:new THREE.Group(), speed:0, dir:1, crashed:false, crashT:0, x:-28, z:-300, smokeT:0 };
 let truckCollider;
+const truckWheels=[];
 {
   const g=truck.group; g.position.set(truck.x,groundH(truck.x,-300),-300); scene.add(g);
   const olive=new THREE.MeshStandardMaterial({color:0x55603f,roughness:0.8,metalness:0.25});
@@ -732,8 +741,10 @@ let truckCollider;
   const wheelGeo=new THREE.CylinderGeometry(0.44,0.44,0.28,18);
   const wheelMat=new THREE.MeshStandardMaterial({color:0x17181a,roughness:0.95});
   [[1.85,1.0],[1.85,-1.0],[-1.9,1.0],[-1.9,-1.0],[-0.6,1.0],[-0.6,-1.0]].forEach(([x,z])=>{
+    const wg=new THREE.Group(); wg.position.set(x,0.44,z); g.add(wg); truckWheels.push(wg);
     const w=new THREE.Mesh(wheelGeo,wheelMat);
-    w.rotation.x=Math.PI/2; w.position.set(x,0.44,z); w.castShadow=true; g.add(w);
+    w.rotation.x=Math.PI/2; w.castShadow=true; wg.add(w);
+    box(0.8,0.13,0.1,M.steelDark,0,0,(z>0?0.16:-0.16),wg);   // spoke so spin is visible
   });
   truckCollider={ c:new THREE.Vector3(), r:0.42, local:new THREE.Vector3(1.95,1.78,0.48), isTruck:true };
   const t={type:'truck',name:'Truck Driver',group:g,colliders:[truckCollider],respawn:999};
@@ -747,11 +758,103 @@ function updateTruck(dt,tNow){
     truck.crashT+=dt;
     if(truck.smokeT>0){ truck.smokeT-=dt; if(Math.random()<0.35) spawnBurst(truck.group.localToWorld(new THREE.Vector3(2.4,1.9,0)),{count:2,color:0x555555,size:1.6,speed:1.2,life:1.6,grav:-1.2}); }
   }
+  if(!truck.crashed) truckWheels.forEach(w=>{ w.rotation.z -= truck.dir*7.5*dt/0.44; });
   truck.group.position.set(truck.x, groundH(truck.x,truck.z), truck.z);
   truck.group.rotation.y = truck.dir>0 ? 0 : Math.PI;
   truck.group.rotation.z = truck.crashed ? lerp(truck.group.rotation.z, 0.055, dt*3) : 0;
   truck.group.updateMatrixWorld();
   truckCollider.c.copy(truck.group.localToWorld(truckCollider.local.clone()));
+}
+
+/* ============ running infantry targets (animated limbs) ============ */
+const runners=[];
+let runnerSpawnT=3;
+function spawnRunner(){
+  const z = Math.random()<0.5 ? -250 : -420;
+  const dir = Math.random()<0.5 ? 1 : -1;
+  const g=new THREE.Group();
+  const fig=makeSoldierFigure(); g.add(fig.group);
+  g.position.set(dir*-40, groundH(dir*-40,z), z);
+  g.rotation.y = dir>0 ? Math.PI/2 : -Math.PI/2;
+  scene.add(g);
+  const t={type:'runner',name:'Runner',group:g,fig,colliders:[],respawn:999,fall:0,down:false,alive:true,dir,z,phase:rand(0,6),speed:rand(5.5,7.5)};
+  t.cTorso={c:new THREE.Vector3(),r:0.42}; t.cHead={c:new THREE.Vector3(),r:0.19};
+  t.colliders=[t.cTorso,t.cHead];
+  regTarget(t); runners.push(t);
+  return t;
+}
+function removeRunner(r){
+  scene.remove(r.group);
+  const ix=targets.indexOf(r); if(ix>=0) targets.splice(ix,1);
+  const ir=runners.indexOf(r); if(ir>=0) runners.splice(ir,1);
+}
+function updateRunners(dt){
+  if(state==='playing'){
+    runnerSpawnT-=dt;
+    if(runnerSpawnT<=0 && runners.filter(r=>!r.down).length<2){ spawnRunner(); runnerSpawnT=rand(5,9); }
+  }
+  for(let i=runners.length-1;i>=0;i--){
+    const r=runners[i];
+    if(r.down){
+      r.fall=Math.min(1,(r.fall||0)+dt/0.4);
+      r.fig.group.rotation.x=-1.5*easeOutBack(r.fall);
+      r.timer-=dt;
+      if(r.timer<=0) removeRunner(r);
+      continue;
+    }
+    r.group.position.x += r.dir*r.speed*dt;
+    if(Math.abs(r.group.position.x)>58){ removeRunner(r); continue; }
+    r.phase += dt*r.speed*1.9;
+    const s=Math.sin(r.phase);
+    r.fig.legL.rotation.x=s*0.75; r.fig.legR.rotation.x=-s*0.75;
+    r.fig.armL.rotation.x=-s*0.85; r.fig.armR.rotation.x=s*0.85;
+    r.fig.group.position.y=Math.abs(Math.cos(r.phase))*0.07;
+    r.fig.torsoG.rotation.x=0.14;
+    r.group.updateMatrixWorld();
+    r.cTorso.c.copy(r.group.localToWorld(new THREE.Vector3(0,1.29,0)));
+    r.cHead.c.copy(r.group.localToWorld(new THREE.Vector3(0,1.73,0)));
+  }
+}
+
+/* ============ helicopter flyby (rotors animated) ============ */
+const heli={group:new THREE.Group(), active:false, next:16, x:0, dir:1, t:0};
+let heliRotor, heliTailRotor;
+{
+  const g=heli.group; g.visible=false; scene.add(g);
+  const bodyMat=new THREE.MeshStandardMaterial({color:0x3a4238,roughness:0.55,metalness:0.4});
+  const body=new THREE.Mesh(new THREE.CapsuleGeometry(0.95,3.2,6,14),bodyMat);
+  body.rotation.z=Math.PI/2; body.castShadow=true; g.add(body);
+  const glass=new THREE.Mesh(new THREE.SphereGeometry(0.85,16,12),new THREE.MeshStandardMaterial({color:0x1a2c3c,roughness:0.15,metalness:0.5}));
+  glass.scale.set(1.3,0.85,0.9); glass.position.set(2.2,0.1,0); g.add(glass);
+  const boom=cyl(0.16,0.30,4.6,bodyMat,-4.2,0.25,0,g); boom.rotation.z=Math.PI/2-0.06;
+  box(0.5,1.5,0.12,bodyMat,-6.4,0.7,0,g);
+  box(0.9,0.3,1.6,bodyMat,-6.2,0.35,0,g);
+  heliTailRotor=new THREE.Group(); heliTailRotor.position.set(-6.45,0.75,0.12); g.add(heliTailRotor);
+  box(0.06,1.5,0.04,M.steelDark,0,0,0,heliTailRotor);
+  heliRotor=new THREE.Group(); heliRotor.position.set(0.2,1.15,0); g.add(heliRotor);
+  box(8.6,0.05,0.32,M.steelDark,0,0,0,heliRotor);
+  box(0.32,0.05,8.6,M.steelDark,0,0,0,heliRotor);
+  cyl(0.28,0.34,0.5,M.steelDark,0.2,0.95,0,g);
+  [-1,1].forEach(s=>{ const sk=cyl(0.05,0.05,3.4,M.steelDark,0.4,-1.35,s*0.95,g); sk.rotation.z=Math.PI/2; });
+}
+function updateHeli(dt){
+  if(!heli.active){
+    heli.next-=dt;
+    if(heli.next<=0 && state==='playing'){
+      heli.active=true; heli.t=0;
+      heli.dir=Math.random()<0.5?1:-1;
+      heli.x=heli.dir*-680;
+      heli.group.visible=true;
+      heli.group.rotation.y=heli.dir>0?0:Math.PI;
+    }
+    return;
+  }
+  heli.t+=dt; heli.x+=heli.dir*46*dt;
+  heli.group.position.set(heli.x, 115+Math.sin(heli.t*0.9)*4, -520+Math.sin(heli.t*0.4)*15);
+  heliRotor.rotation.y+=dt*24;
+  heliTailRotor.rotation.z+=dt*30;
+  heli.group.rotation.z=heli.dir>0?-0.06:0.06;
+  if(Math.abs(heli.x)>720){ heli.active=false; heli.group.visible=false; heli.next=rand(25,45); }
 }
 
 /* ============ particle effects ============ */
@@ -848,7 +951,7 @@ function showHitmarker(color){
 }
 function bestKey(){ return 'ghostSniperBest_'+mode; }
 function refreshBestLabels(){
-  const b=localStorage.getItem(bestKey());
+  const b=store.get(bestKey());
   el.bestVal.textContent = b ? `BEST (${mode==='timed'?'90s':'ENDLESS'}): ${Number(b).toLocaleString()} PTS` : 'NO RECORD YET — SET ONE!';
 }
 
@@ -882,6 +985,7 @@ function shoot(){
   flashGroup.position.copy(muzzle).addScaledVector(dir,0.35);
   flashGroup.visible=true; flashT=0.045;
   flashLight.position.copy(flashGroup.position); flashLight.intensity=160;
+  spawnBurst(muzzle.clone().addScaledVector(dir,0.9),{count:7,color:0xd8d8d8,size:0.4,speed:1.3,life:0.9,grav:-0.4});
   AU.shot();
   recoil=1; trauma=Math.min(1,trauma+0.20);
   boltT=0.0001; boltStage=0;
@@ -896,6 +1000,7 @@ function pointsFor(t,dist){
   else if(t.type==='silhouette') base=120+dist;
   else if(t.type==='balloon') base=160+dist;
   else if(t.type==='barrel') base=200;
+  else if(t.type==='runner') base=150+dist;
   else if(t.type==='truck') base=350+dist*0.5;
   return Math.round(base/10)*10;
 }
@@ -1015,27 +1120,28 @@ function updateBullets(dt){
 
 /* ============ targets animation ============ */
 function resetTarget(t){
-  t.alive=true; t.down=false; t.timer=0;
+  t.alive=true; t.down=false; t.timer=0; t.fall=0;
   t.group.rotation.x=0; t.group.visible=true;
   if(t.type==='balloon') t.mesh.visible=true;
 }
 function updateTargets(dt){
   for(const t of targets){
-    if(t.type==='truck') continue;
-    if(t.down){
-      t.timer-=dt;
-      const targetAng = t.type==='barrel' ? 0 : -1.45;
-      t.group.rotation.x = lerp(t.group.rotation.x, targetAng, 1-Math.exp(-dt*7));
-      if(t.timer<=0 && t.type!=='barrel'){ t.down=false; }
-      if(t.timer<=0 && t.type==='barrel'){ t.alive=true; t.down=false; t.group.visible=true; t.group.rotation.x=0; }
-      if(t.type==='plate'||t.type==='silhouette') t.alive = t.group.rotation.x>-0.4;
-    } else {
-      t.group.rotation.x = lerp(t.group.rotation.x, 0, 1-Math.exp(-dt*5));
-      t.alive=true;
-      if(t.type==='balloon' && !t.mesh.visible && t.timer<=0) t.mesh.visible=true;
+    if(t.type==='truck'||t.type==='runner') continue;
+    if(t.type==='balloon'){
+      if(t.down){ t.timer-=dt; if(t.timer<=0){ t.down=false; t.mesh.visible=true; } }
+      else t.mesh.visible=true;
+      t.alive=!t.down;
+      continue;
     }
-    if(t.type==='balloon' && !t.down) t.mesh.visible=true;
-    if(t.type==='balloon' && t.down && t.timer<=0){ t.down=false; t.mesh.visible=true; }
+    if(t.type==='barrel'){
+      if(t.down){ t.timer-=dt; if(t.timer<=0){ t.down=false; t.alive=true; t.group.visible=true; } }
+      continue;
+    }
+    t.fall=t.fall||0;
+    if(t.down){ t.fall=Math.min(1,t.fall+dt/0.38); t.timer-=dt; if(t.timer<=0) t.down=false; }
+    else t.fall=Math.max(0,t.fall-dt/0.55);
+    t.group.rotation.x=-1.45*easeOutBack(t.fall);
+    t.alive=t.fall<0.35;
   }
 }
 
@@ -1181,9 +1287,25 @@ function drawScope(){
 let mouseNX=0, mouseNY=0, inputMode='mouse';
 const cvs=renderer.domElement;
 cvs.addEventListener('contextmenu', e=>e.preventDefault());
+/* pointer-lock aiming (FPS style) with absolute-mouse fallback */
+let lockActive=false;
+function tryLock(){ try{ const p=cvs.requestPointerLock(); if(p && p.catch) p.catch(()=>{}); }catch(err){} }
+function exitLock(){ if(lockActive && document.pointerLockElement===cvs){ try{ document.exitPointerLock(); }catch(err){} } }
+document.addEventListener('pointerlockchange', ()=>{
+  const was=lockActive;
+  lockActive = document.pointerLockElement===cvs;
+  if(was && !lockActive){ inputMode='mouse'; calibrateAim(); }
+});
 window.addEventListener('pointermove', e=>{
   if(state!=='playing') return;
-  if(e.pointerType==='mouse'){
+  if(lockActive){
+    inputMode='lock';
+    const fovRad=curFov*Math.PI/180;
+    const sensY=(fovRad*1.05/Math.max(1,innerWidth))*1.7;
+    const sensP=(fovRad*0.85/Math.max(1,innerHeight))*1.7;
+    aimYawT=clamp(aimYawT-(e.movementX||0)*sensY,-1.15,1.15);
+    aimPitchT=clamp(aimPitchT-(e.movementY||0)*sensP,-0.62,0.42);
+  } else if(e.pointerType==='mouse'){
     inputMode='mouse';
     mouseNX=(e.clientX/innerWidth)*2-1;
     mouseNY=(e.clientY/innerHeight)*2-1;
@@ -1196,6 +1318,7 @@ cvs.addEventListener('pointerdown', e=>{
     inputMode='touch'; touchDrag={id:e.pointerId,x:e.clientX,y:e.clientY};
     cvs.setPointerCapture(e.pointerId);
   } else {
+    if(!lockActive) tryLock();
     if(e.button===2){ rmbHold=true; }
     else if(e.button===0){ shoot(); }
   }
@@ -1236,8 +1359,10 @@ window.addEventListener('keyup', e=>{
 });
 /* touch buttons */
 function bindHold(id,down,up){
-  const b=$(id);
-  b.addEventListener('pointerdown', e=>{ e.preventDefault(); e.stopPropagation(); down(); });
+  const b=$(id); if(!b) return;
+  let lastPD=0;
+  b.addEventListener('pointerdown', e=>{ e.preventDefault(); e.stopPropagation(); lastPD=performance.now(); down(); });
+  b.addEventListener('click', e=>{ e.preventDefault(); if(performance.now()-lastPD>450) down(); });
   ['pointerup','pointerleave','pointercancel'].forEach(ev=>b.addEventListener(ev, e=>{ e.preventDefault(); if(up) up(); }));
 }
 bindHold('btnFire', ()=>shoot());
@@ -1255,6 +1380,8 @@ function resetRound(){
   yaw=0; pitch=-0.03; aimYawT=0; aimPitchT=-0.03;
   rangeInfo={val:0,until:0};
   bullets.forEach(b=>scene.remove(b.tracer)); bullets.length=0;
+  runners.forEach(r=>{ scene.remove(r.group); const ix=targets.indexOf(r); if(ix>=0) targets.splice(ix,1); });
+  runners.length=0; runnerSpawnT=2.5;
   runners.forEach(r=>{ scene.remove(r.group); const ix=targets.indexOf(r); if(ix>=0) targets.splice(ix,1); });
   runners.length=0; runnerSpawnT=2.5;
   targets.forEach(resetTarget);
@@ -1276,23 +1403,23 @@ function startRound(){
   showToast(mode==='timed' ? '⏱ 90 SECONDS — MAX SCORE!' : '♾ ENDLESS RANGE — GOOD HUNTING');
 }
 function endRound(){
-  state='ended'; scoped=false; scopeToggled=false; rmbHold=false;
+  state='ended'; scoped=false; scopeToggled=false; rmbHold=false; exitLock();
   cvs.style.cursor='default';
   const acc = shots>0 ? Math.round(hits/shots*100) : 0;
   $('endScore').textContent=score.toLocaleString();
   $('endAcc').textContent=acc+'%';
   $('endLong').textContent=longestHit+'m';
   $('endCombo').textContent='×'+(1+Math.min(maxStreak-1,20)*0.1).toFixed(1);
-  const prev=Number(localStorage.getItem(bestKey())||0);
+  const prev=Number(store.get(bestKey())||0);
   let newBest=false;
-  if(score>prev){ localStorage.setItem(bestKey(),String(score)); newBest=true; }
+  if(score>prev){ store.set(bestKey(),String(score)); newBest=true; }
   el.endBest.textContent = newBest ? '★ NEW PERSONAL BEST! ★' : `BEST: ${Math.max(prev,score).toLocaleString()} PTS`;
   refreshBestLabels();
   el.quitBtn.style.display='none';
   el.endPanel.classList.remove('hidden');
 }
 function toMenu(){
-  state='menu'; scoped=false; scopeToggled=false; rmbHold=false;
+  state='menu'; scoped=false; scopeToggled=false; rmbHold=false; exitLock();
   cvs.style.cursor='default';
   el.endPanel.classList.add('hidden');
   el.quitBtn.style.display='none';
@@ -1301,8 +1428,10 @@ function toMenu(){
 }
 $('modeTimed').addEventListener('click', ()=>{ mode='timed'; $('modeTimed').classList.add('sel'); $('modeEndless').classList.remove('sel'); refreshBestLabels(); });
 $('modeEndless').addEventListener('click', ()=>{ mode='endless'; $('modeEndless').classList.add('sel'); $('modeTimed').classList.remove('sel'); refreshBestLabels(); });
-$('startBtn').addEventListener('click', startRound);
-$('againBtn').addEventListener('click', startRound);
+$('startBtn').addEventListener('click', ()=>{ if(state==='menu') startRound(); });
+$('startBtn').addEventListener('pointerdown', ()=>{ if(state==='menu') startRound(); });
+$('againBtn').addEventListener('click', ()=>{ if(state==='ended') startRound(); });
+$('againBtn').addEventListener('pointerdown', ()=>{ if(state==='ended') startRound(); });
 $('menuBtn2').addEventListener('click', toMenu);
 el.quitBtn.addEventListener('click', toMenu);
 refreshBestLabels();
@@ -1325,8 +1454,12 @@ resizeScope();
 
 /* ============ main loop ============ */
 const clock=new THREE.Clock();
+let frameErrShown=false;
 function animate(){
   requestAnimationFrame(animate);
+  try{ animateFrame(); }catch(err){ if(!frameErrShown){ frameErrShown=true; try{ showToast('⚠ ERROR: '+err.message); }catch(e2){} console.error(err); } }
+}
+function animateFrame(){
   const dt=Math.min(clock.getDelta(),0.05);
   time+=dt;
 
@@ -1427,6 +1560,9 @@ function animate(){
   updateWind(dt);
   if(state==='playing') updateWindHUD(dt);
   updateTruck(dt,time);
+  updateRunners(dt);
+  updateHeli(dt);
+  clouds.forEach(c=>{ c.position.x+=dt*3; if(c.position.x>1150) c.position.x=-1150; });
   updateTargets(dt);
   updateEffects(dt);
   updateShockwaves(dt);
