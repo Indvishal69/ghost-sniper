@@ -1382,8 +1382,6 @@ function resetRound(){
   bullets.forEach(b=>scene.remove(b.tracer)); bullets.length=0;
   runners.forEach(r=>{ scene.remove(r.group); const ix=targets.indexOf(r); if(ix>=0) targets.splice(ix,1); });
   runners.length=0; runnerSpawnT=2.5;
-  runners.forEach(r=>{ scene.remove(r.group); const ix=targets.indexOf(r); if(ix>=0) targets.splice(ix,1); });
-  runners.length=0; runnerSpawnT=2.5;
   targets.forEach(resetTarget);
   truck.crashed=false; truck.x=-28; truck.dir=1; truck.smokeT=0; truck.group.rotation.z=0;
   wind={x:rand(-4,4),z:rand(-2,2),tx:0,tz:0,next:3};
